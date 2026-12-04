@@ -1,6 +1,6 @@
 id=vowifi_stack
 name=VoWiFi stack (Iwlan + floss-ims + MinQns)
-version=v11-v47-autoslot
-versionCode=11
+version=v12-v48-autoslot
+versionCode=12
 author=local
-description=VoWiFi for diting / HyperOS port / API 37. Fixes IWLAN voice capability, Android call audio, registration state and SMS RP acknowledgements. phh v47 awaits device validation; voice remains experimental.
+description=VoWiFi for diting / HyperOS port / API 37. IWLAN voice/SMS capabilities and registration verified; call-time Android audio, SMS RP handling, active-SIM health and expiry recovery. End-to-end calls/SMS unverified.

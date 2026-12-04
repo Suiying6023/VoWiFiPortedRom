@@ -3,6 +3,10 @@
 . "${0%/*}/phh_common.sh" || exit 1
 
 INCALL=$(phh_incall)
+case "$(phh_foreign_sim)" in
+  0) echo "WAIT no-active-foreign-sim incall=$INCALL"; exit 0 ;;
+  unknown) echo "WAIT sim-state-unknown incall=$INCALL"; exit 0 ;;
+esac
 if ! phh_wifi_ready; then
   echo "WAIT wifi-unavailable incall=$INCALL"
   exit 0

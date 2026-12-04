@@ -30,6 +30,7 @@ def payload():
         files['tools/'+name] = (REPO/'code/diagnostics'/name).read_bytes().replace(b'\r\n', b'\n')
     files['README.md'] = (REPO/'docs/module-internals.md').read_bytes().replace(b'\r\n', b'\n')
     files['v47-review.md'] = (REPO/'docs/v47-review.md').read_bytes().replace(b'\r\n', b'\n')
+    files['module-review.md'] = (REPO/'docs/module-review.md').read_bytes().replace(b'\r\n', b'\n')
     files['maintenance.md'] = (REPO/'docs/maintenance.md').read_bytes().replace(b'\r\n', b'\n')
     files['LICENSE'] = (REPO/'LICENSE').read_bytes()
     files['floss-ims-local.patch'] = (REPO/'code/patches/floss-ims-local.patch').read_bytes()
@@ -41,7 +42,7 @@ def payload():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output', type=Path, default=MODULE/'vowifi-stack-v11-autoslot.zip')
+    parser.add_argument('--output', type=Path, default=MODULE/'vowifi-stack-v12-autoslot.zip')
     args = parser.parse_args()
     files = payload()  # Validate every input before opening the output.
     args.output.parent.mkdir(parents=True, exist_ok=True)

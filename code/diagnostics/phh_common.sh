@@ -24,6 +24,29 @@ phh_wifi_ready() {
   ip -o addr show wlan0 scope global 2>/dev/null | grep -q ' inet'
 }
 
+# Inspect active SIMs, not cached profiles left behind by a removed foreign SIM.
+phh_foreign_sim() {
+  content query --uri content://telephony/siminfo \
+    --projection sim_id:mcc_string 2>/dev/null | awk '
+    /^Row:/ {
+      slot=""; mcc=""
+      for (i=1; i<=NF; i++) {
+        field=$i; gsub(/,/, "", field)
+        if (field ~ /^sim_id=/) { sub(/^sim_id=/, "", field); slot=field }
+        if (field ~ /^mcc_string=/) { sub(/^mcc_string=/, "", field); mcc=field }
+      }
+      if (slot == "-1") next
+      if (slot !~ /^[01]$/ || mcc !~ /^[0-9][0-9][0-9]$/) { unknown=1; next }
+      seen=1
+      if (mcc != "460") foreign=1
+    }
+    END {
+      if (foreign) print 1
+      else if (unknown || !seen) print "unknown"
+      else print 0
+    }'
+}
+
 phh_grant() {
   [ -n "$1" ] || return
   # Preserve the EVENT timestamp. Re-reading an old line is not a renewal.

@@ -13,13 +13,15 @@
 ## 安装与检查
 
 下载 [Release 模块](https://github.com/Suiying6023/VoWiFiPortedRom/releases)，在 KernelSU 中安装后重启。
-当前源码打包 **模块 v11：Iwlan v13、phh v47、MinQns v1**。支持按卡槽绑定订阅，
+当前源码打包 **模块 v12：Iwlan v13、phh v48、MinQns v1**。支持按卡槽绑定订阅，
 为非中国大陆 SIM 配置 Wi-Fi Calling，保留中国大陆 SIM 的原厂 IMS。
 
 v11 修正 IWLAN 语音能力被 LTE 禁用请求清除的问题，接入 Android 通话音频模式；
 注册状态跟随 REGISTER 结果，短信发送等待 RP-ACK，并处理 RP-ERROR、超时和断线。
-v45 已在实机验证注册、刷新和看门狗恢复；v47 完成编译、签名与打包检查，发布为预发布版本。
-**[待核实] v47 实机注册、双卡切换、短信收发、通话音频及长期待机。**
+v12 将音频切换移到通话开始，国内卡/订阅状态未知时不再触发恢复，悬空策略不再阻断注册过期检查。
+v48 已在实机取得 3590 秒注册租约，Voice/SMS 能力均可用，系统 Wi-Fi Calling 为 true；
+本地模拟协议检查通过。非计费验证与模块审查见 [检查记录](docs/module-review.md)。
+**[待核实] 实际通话音频、短信投递及长期待机；本轮没有拨号或发送短信。**
 
 在模块的 Action 中查看状态，或运行：
 
@@ -46,7 +48,7 @@ python code/build/package_module.py
 python -m unittest discover -s code/tests -v
 ```
 
-输出为 `code/module/vowifi-stack-v11-autoslot.zip`。打包前验证载荷 SHA-256，ZIP 内附完整校验清单。
+输出为 `code/module/vowifi-stack-v12-autoslot.zip`。打包前验证载荷 SHA-256，ZIP 内附完整校验清单。
 脚本、诊断工具、三个 APK 和权限文件分别保存在 `code/module/`、`code/diagnostics/`；
 生成的 ZIP 不重复存入 Git，发布到 Release。
 

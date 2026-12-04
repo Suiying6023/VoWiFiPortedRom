@@ -1,9 +1,9 @@
 Local changes to phhusson/ims for diting / HyperOS / Android 17.
 Base: https://github.com/phhusson/ims commit c180bdff810880d8f75f5dda70e6bcbee6991e9e
 Apply from the upstream root: git apply floss-ims-local.patch
-Source version: phh v47, module v11 (2026-12-04).
-Includes IWLAN capabilities/audio, REGISTER-driven availability, SMS RP results,
-and the existing dual-SIM routing, connection recovery and alarm fixes.
+Source version: phh v48, module v12 (2026-12-04).
+Includes IWLAN capabilities, call-time Android audio selection, REGISTER-driven availability,
+SMS RP results, dual-SIM routing, connection recovery and alarm fixes.
 Device evidence and pending checks are recorded in docs/module-internals.md.
 
 diff --git a/app/src/main/java/me/phh/ims/PhhImsBroadcastReceiver.kt b/app/src/main/java/me/phh/ims/PhhImsBroadcastReceiver.kt
@@ -229,18 +229,11 @@ diff --git a/app/src/main/java/me/phh/ims/PhhMmTelFeature.kt b/app/src/main/java
  
      override fun createCallProfile(callSessionType: Int, callType: Int): ImsCallProfile {
          Rlog.d(TAG, "$slotId createCallProfile $callSessionType $callType")
-@@ -40,6 +50,7 @@
-     }
-     override fun createCallSession(profile: ImsCallProfile): ImsCallSessionImplBase {
-         Rlog.d(TAG, "$slotId createCallSession")
-+        useAndroidCallAudio()
-         return object: ImsCallSessionImplBase() {
-             private val mCallId = randomBytes(12).toHex()
-             lateinit var mListener: ImsCallSessionListener
-@@ -61,6 +72,14 @@
+@@ -61,6 +71,15 @@
  
              override fun start(callee: String, profile: ImsCallProfile) {
                  Rlog.d(TAG, "Starting call with $callee profile $profile")
++                useAndroidCallAudio()
 +                // Publish this session's listener so the SIP layer can report progress on
 +                // it. Without this only INCOMING calls ever set callListener, so an
 +                // outgoing call had no way to tell the framework anything: Telecom left the
@@ -262,7 +255,7 @@ diff --git a/app/src/main/java/me/phh/ims/PhhMmTelFeature.kt b/app/src/main/java
                  mListener.callSessionTerminated(ImsReasonInfo(ImsReasonInfo.CODE_USER_TERMINATED, 0, "Kikoo"))
              }
          }
-@@ -112,22 +134,54 @@
+@@ -112,22 +134,52 @@
  
      override fun onFeatureReady() {
          Rlog.d(TAG, "$slotId onFeatureReady")
@@ -298,7 +291,6 @@ diff --git a/app/src/main/java/me/phh/ims/PhhMmTelFeature.kt b/app/src/main/java
 +            // again. Re-announce now that we are actually registered, otherwise MMTEL stays
 +            // at capabilities={} and the framework refuses to route SMS/calls to us.
 +            setRegistered(true)
-+            useAndroidCallAudio()
 +            // The alarm armed in onCreate could only guess; now that the registrar has told
 +            // us how long the binding lasts, re-arm against the real value.
 +            imsService.armPeriodicRegisterAlarm()
@@ -318,11 +310,18 @@ diff --git a/app/src/main/java/me/phh/ims/PhhMmTelFeature.kt b/app/src/main/java
 +            callListener?.callSessionInitiated(p)
 +        }
 +        sipHandler.onIncomingCall = { handle: Object, from: String, extras: Map<String, String> ->
-+            useAndroidCallAudio()
              val callProfile = ImsCallProfile(ImsCallProfile.SERVICE_TYPE_NORMAL, ImsCallProfile.CALL_TYPE_VOICE,
                  Bundle(),
                  ImsStreamMediaProfile(
-@@ -187,11 +241,21 @@
+@@ -175,6 +227,7 @@
+ 
+                 override fun accept(callType: Int, profile: ImsStreamMediaProfile) {
+                     Rlog.d(TAG, "Accepting call with profile $profile")
++                    useAndroidCallAudio()
+                     sipHandler.acceptCall()
+                     mState = State.ESTABLISHED
+                     callListener?.callSessionInitiated(callProfile)
+@@ -187,11 +240,21 @@
                  override fun reject(reason: Int) {
                      sipHandler.rejectCall()
                      Rlog.d(TAG, "Rejecting call $reason")
@@ -344,7 +343,7 @@ diff --git a/app/src/main/java/me/phh/ims/PhhMmTelFeature.kt b/app/src/main/java
                  }
  
              }, Bundle())
-@@ -213,18 +277,14 @@
+@@ -213,18 +276,14 @@
              }
          }
  
@@ -366,7 +365,7 @@ diff --git a/app/src/main/java/me/phh/ims/PhhMmTelFeature.kt b/app/src/main/java
      }
  
      override fun setUiTtyMode(mode: Int, onCompleteMessage: Message?) {
-@@ -232,7 +292,14 @@
+@@ -232,7 +291,14 @@
      }
  
      override fun shouldProcessCall(numbers: Array<out String>): Int {

@@ -1,6 +1,6 @@
 # KernelSU 模块维护说明
 
-v11 将 Iwlan v13、phh v47、MinQns v1 安装为 `system_ext/priv-app`，用于 K50U / HyperOS 移植包 / API 37。
+v12 将 Iwlan v13、phh v48、MinQns v1 安装为 `system_ext/priv-app`，用于 K50U / HyperOS 移植包 / API 37。
 当前验收范围为注册维护与短信通道，接打电话仍有用户报告的失败。
 
 ## 组件与来源
@@ -8,7 +8,7 @@ v11 将 Iwlan v13、phh v47、MinQns v1 安装为 `system_ext/priv-app`，用于
 | 组件 | 包名 | 职责 |
 |---|---|---|
 | Iwlan v13 | `com.google.android.iwlan` | ePDG 隧道与 IMS 数据网络 |
-| phh v47 | `me.phh.ims` | 按卡槽绑定订阅、SIP 注册和短信处理，含实验性语音路径 |
+| phh v48 | `me.phh.ims` | 按卡槽绑定订阅、SIP 注册和短信处理，含实验性语音路径 |
 | MinQns v1 | `com.voxi.minqns` | 向框架声明 IMS 使用 IWLAN |
 
 三个 APK 的 SHA-256 记录在源码 `code/module/payload.sha256`。
@@ -39,8 +39,10 @@ phh 完整源码补丁基于 `phhusson/ims` 的 `c180bdf`，可直接应用后�
 模块附带并启动看门狗，每 120 秒检查一次：
 
 - 所有 SIM 均空闲且 WiFi 有地址时，才允许恢复；状态未知同样禁止操作。
+- 没有活动的非 MCC 460 SIM，或无法读取订阅状态时，健康检查返回 WAIT，不启动故障恢复。
 - 恢复前重新读取通话状态，避免使用几秒前的快照。
 - 注册期限取自当前进程的实际授权事件。重复读取旧日志不会刷新时间戳。
+- 悬空策略等 BAD 状态仍检查租约过期，避免它们永久遮蔽注册恢复。
 - 暂时丢失监听先复查；存活进程用 `kill` 退出并由 IMS 绑定拉起，进程已不存在时启动 `PhhImsService`。每次恢复后至少冷却 900 秒。
 - 文件锁限制为一个实例；自身日志限制约 64 KiB。
 
@@ -61,12 +63,13 @@ TCP 连接超时为 10 秒，注册握手读取超时为 15 秒；注册成功�
 不会接管新连接；服务解绑时注销网络请求、关闭已接收连接并释放 IPsec 资源。
 刷新闹钟在连接断开时重建连接，双卡情况下采用较短的刷新间隔。
 
-## v47 的通话与短信处理
+## 通话与短信处理
 
 语音与短信能力按 IWLAN 的启用/禁用请求维护，LTE 请求不再清除 IWLAN 语音。
 能力查询只返回已配置的 IWLAN 能力；REGISTER 成功后报告可用，连接释放时清空可用能力。
 注册成功不再等待 reg-event SUBSCRIBE，后者的临时响应或拒绝不会误报注册成功。
-通话媒体由应用处理，通过目标框架的 `setCallAudioHandler(AUDIO_HANDLER_ANDROID)` 告知 Telecom。
+通话媒体由应用处理，v48 在拨出 `start()` 或接听 `accept()` 时通过目标框架的
+`setCallAudioHandler(AUDIO_HANDLER_ANDROID)` 告知 Telecom，不在空闲注册时调用。
 未注册、语音未启用或紧急号码不由软件 IMS 接管。通话媒体的实际双向音频仍待实机确认。
 
 外发短信使用独立的 8 位 RP reference 匹配短信中心结果，保留 Android messageRef 用于框架回调。
@@ -93,10 +96,16 @@ v10 收录此前设备运行包中的 `wifi_ps_off.sh`，由 `service.sh` 启动
 本版修正订阅 ID 误读、错误卡槽回退、网络事件顺序、服务退出清理和 APK manifest 版本。
 本轮未连接目标手机，因此发布为预发布版本。
 
-2026-12-04：v47 完成源码补丁还原校验、APK 编译与签名校验、现有检查和模块打包校验。
-没有新增测试用例；现有载荷校验更新为 v47 的 SHA-256。本轮代码更新未安装到手机。
+2026-12-04：v47 完成源码补丁还原校验、APK 编译与签名校验、现有检查和模块打包校验，
+以预发布版本提供，随后进入下述非计费实测。
 
-**[待核实] v47 实机注册、P-CSCF 故障切换、双卡更换、真实短信收发、通话音频和长期待机。**
+2026-12-04 非计费实测：v47/v48 安装更新后注册成功，授权 3590 秒、Voice/SMS 均为 true；
+系统报告 Wi-Fi Calling 可用。断开 IWLAN 后能力变为 false，ePDG 期间出现 3 次 IKE_INIT_TIMEOUT；
+手动重启 IMS 后恢复，未通过同进程自动恢复验收。v48 修正音频回调时机，未再出现空闲 no Call 日志。
+现有 8 项检查通过，15 项设备本地模拟协议检查通过；没有向运营商发送短信或拨打电话。
+模块 v12 已通过 KernelSU 安装，当前运行 v48 更新 APK 和新版诊断/看门狗脚本；
+priv-app 底座已暂存，待下次正常重启生效。本轮未验证整机重启。
+最新范围与剩余问题以 [模块检查记录](module-review.md) 为准。
 
 ## 检查与卸载
 

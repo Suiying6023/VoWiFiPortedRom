@@ -72,15 +72,24 @@ while true; do
     fi
   fi
 
+  # Expiry must still be checked when a stale policy makes health report BAD.
+  # Otherwise one leaked policy can suppress registration recovery indefinitely.
   case "$R" in
-    OK*)
+    OK*|BAD*)
       REF=$LAST_GRANT
       [ "$REF" -gt 0 ] || REF=$FIRST_SEEN
       AGE=$((NOW - REF))
-      if [ "$AGE" -gt $((LEASE + 310)) ]; then
+      if [ -n "$PID" ] && [ "$AGE" -gt $((LEASE + 310)) ]; then
         note "BAD(silent) grant age=${AGE}s lease=${LEASE}s: $R"
         recover stale-registration
+        sleep 120 9>&-
+        continue
       fi
+      ;;
+  esac
+
+  case "$R" in
+    OK*)
       ;;
     BAD*)
       note "$R"
