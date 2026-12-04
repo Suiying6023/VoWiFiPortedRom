@@ -163,7 +163,7 @@ class PackageTests(unittest.TestCase):
         files = module.payload()
         expected = {
             'IwlanAosp': 'b7ea43641071cdb87ad65cb016503f071e3f9ecf1b25d60b4676af8ccc52ced9',
-            'PhhIms': '8e424d43fda4661a87e467859069d029a49e44a29c062231ba72f849458654cc',
+            'PhhIms': '5228f2bad8b098f5fe63111ff20fd33cdfbd083f6eca2bb858a1f4386ad6d31f',
             'MinQns': '432948e7e4d8415b9ee849094da103e91b5a7a26c0040bb1d0501095351e5c43',
         }
         for name, digest in expected.items():

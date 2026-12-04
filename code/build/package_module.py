@@ -29,6 +29,7 @@ def payload():
                  'test_cc_injection.sh', 'wifi_ps_off.sh'):
         files['tools/'+name] = (REPO/'code/diagnostics'/name).read_bytes().replace(b'\r\n', b'\n')
     files['README.md'] = (REPO/'docs/module-internals.md').read_bytes().replace(b'\r\n', b'\n')
+    files['v47-review.md'] = (REPO/'docs/v47-review.md').read_bytes().replace(b'\r\n', b'\n')
     files['maintenance.md'] = (REPO/'docs/maintenance.md').read_bytes().replace(b'\r\n', b'\n')
     files['LICENSE'] = (REPO/'LICENSE').read_bytes()
     files['floss-ims-local.patch'] = (REPO/'code/patches/floss-ims-local.patch').read_bytes()
@@ -40,14 +41,14 @@ def payload():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output', type=Path, default=MODULE/'vowifi-stack-v10-autoslot.zip')
+    parser.add_argument('--output', type=Path, default=MODULE/'vowifi-stack-v11-autoslot.zip')
     args = parser.parse_args()
     files = payload()  # Validate every input before opening the output.
     args.output.parent.mkdir(parents=True, exist_ok=True)
     temporary = args.output.with_name(args.output.name+'.tmp')
     with zipfile.ZipFile(temporary, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for name, data in sorted(files.items()):
-            info = zipfile.ZipInfo(name, date_time=(2026, 11, 20, 0, 0, 0))
+            info = zipfile.ZipInfo(name, date_time=(2026, 12, 4, 0, 0, 0))
             info.create_system = 3
             info.external_attr = (0o100755 if name.endswith('.sh') else 0o100644) << 16
             info.compress_type = zipfile.ZIP_DEFLATED

@@ -1,6 +1,6 @@
 # KernelSU 模块维护说明
 
-v10 将 Iwlan v13、phh v46、MinQns v1 安装为 `system_ext/priv-app`，用于 K50U / HyperOS 移植包 / API 37。
+v11 将 Iwlan v13、phh v47、MinQns v1 安装为 `system_ext/priv-app`，用于 K50U / HyperOS 移植包 / API 37。
 当前验收范围为注册维护与短信通道，接打电话仍有用户报告的失败。
 
 ## 组件与来源
@@ -8,7 +8,7 @@ v10 将 Iwlan v13、phh v46、MinQns v1 安装为 `system_ext/priv-app`，用于
 | 组件 | 包名 | 职责 |
 |---|---|---|
 | Iwlan v13 | `com.google.android.iwlan` | ePDG 隧道与 IMS 数据网络 |
-| phh v46 | `me.phh.ims` | 按卡槽绑定订阅、SIP 注册和短信处理，含实验性语音路径 |
+| phh v47 | `me.phh.ims` | 按卡槽绑定订阅、SIP 注册和短信处理，含实验性语音路径 |
 | MinQns v1 | `com.voxi.minqns` | 向框架声明 IMS 使用 IWLAN |
 
 三个 APK 的 SHA-256 记录在源码 `code/module/payload.sha256`。
@@ -20,7 +20,8 @@ phh 完整源码补丁基于 `phhusson/ims` 的 `c180bdf`，可直接应用后�
 ## 安装与启动
 
 从 KernelSU 管理器安装 ZIP 后重启。特权权限由开机扫描决定。
-`customize.sh` 禁用旧 `phhimspriv`、`iwlanpriv` 模块，保留目录供恢复；`imsfix_cn` 继续提供原厂 IMS 组件。
+`customize.sh` 禁用旧 `phhimspriv`、`iwlanpriv` 模块，保留目录供恢复；不会移除 `imsfix_cn`。
+原厂 IMS 的来源取决于当前 ROM 和模块状态，2026-12-04 的目标设备已不含 `imsfix_cn`。
 
 `service.sh` 等待系统启动和 carrier cache 出现，再逐份检查提供方和 WFC 覆盖键。
 `carrier-config.sh` 同时验证包名、类名、值与唯一性；缺键或错误值会修复，完整正确的缓存保持原样。
@@ -60,6 +61,22 @@ TCP 连接超时为 10 秒，注册握手读取超时为 15 秒；注册成功�
 不会接管新连接；服务解绑时注销网络请求、关闭已接收连接并释放 IPsec 资源。
 刷新闹钟在连接断开时重建连接，双卡情况下采用较短的刷新间隔。
 
+## v47 的通话与短信处理
+
+语音与短信能力按 IWLAN 的启用/禁用请求维护，LTE 请求不再清除 IWLAN 语音。
+能力查询只返回已配置的 IWLAN 能力；REGISTER 成功后报告可用，连接释放时清空可用能力。
+注册成功不再等待 reg-event SUBSCRIBE，后者的临时响应或拒绝不会误报注册成功。
+通话媒体由应用处理，通过目标框架的 `setCallAudioHandler(AUDIO_HANDLER_ANDROID)` 告知 Telecom。
+未注册、语音未启用或紧急号码不由软件 IMS 接管。通话媒体的实际双向音频仍待实机确认。
+
+外发短信使用独立的 8 位 RP reference 匹配短信中心结果，保留 Android messageRef 用于框架回调。
+SIP 2xx 后等待 RP-ACK；RP-ERROR、SIP 拒绝、连接释放或 120 秒无结果时回报失败，不自动重发。
+RP-Cause 按长度字段解析；截断的 RP 消息会被拒绝。RP-ACK 不再生成假的送达回执，
+真实 SMS-STATUS-REPORT 才走状态回执接口。收信确认使用保存的 RP reference。
+SMSC 十六进制字段在提取号码前完整解码，保留奇数位号码的填充位和国际号码属性。
+
+实现对照与协议依据见 [v47 代码审查](v47-review.md)。
+
 ## WiFi 省电守卫
 
 v10 收录此前设备运行包中的 `wifi_ps_off.sh`，由 `service.sh` 启动，
@@ -76,7 +93,10 @@ v10 收录此前设备运行包中的 `wifi_ps_off.sh`，由 `service.sh` 启动
 本版修正订阅 ID 误读、错误卡槽回退、网络事件顺序、服务退出清理和 APK manifest 版本。
 本轮未连接目标手机，因此发布为预发布版本。
 
-**[待核实] v46 实机注册、P-CSCF 故障切换、双卡更换、真实短信收发和长期待机。**
+2026-12-04：v47 完成源码补丁还原校验、APK 编译与签名校验、现有检查和模块打包校验。
+没有新增测试用例；现有载荷校验更新为 v47 的 SHA-256。本轮代码更新未安装到手机。
+
+**[待核实] v47 实机注册、P-CSCF 故障切换、双卡更换、真实短信收发、通话音频和长期待机。**
 
 ## 检查与卸载
 

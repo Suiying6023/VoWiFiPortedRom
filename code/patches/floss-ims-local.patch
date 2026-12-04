@@ -1,8 +1,9 @@
 Local changes to phhusson/ims for diting / HyperOS / Android 17.
 Base: https://github.com/phhusson/ims commit c180bdff810880d8f75f5dda70e6bcbee6991e9e
 Apply from the upstream root: git apply floss-ims-local.patch
-Source version: phh v46, module v10 (2026-11-20).
-Includes dual-SIM routing, SIP timeout/failover, network lifecycle and alarm fixes.
+Source version: phh v47, module v11 (2026-12-04).
+Includes IWLAN capabilities/audio, REGISTER-driven availability, SMS RP results,
+and the existing dual-SIM routing, connection recovery and alarm fixes.
 Device evidence and pending checks are recorded in docs/module-internals.md.
 
 diff --git a/app/src/main/java/me/phh/ims/PhhImsBroadcastReceiver.kt b/app/src/main/java/me/phh/ims/PhhImsBroadcastReceiver.kt
@@ -157,17 +158,61 @@ diff --git a/app/src/main/java/me/phh/ims/PhhImsService.kt b/app/src/main/java/m
      }
  
      override fun readyForFeatureCreation() {
+diff --git a/app/src/main/java/me/phh/ims/PhhImsSms.kt b/app/src/main/java/me/phh/ims/PhhImsSms.kt
+--- a/app/src/main/java/me/phh/ims/PhhImsSms.kt
++++ b/app/src/main/java/me/phh/ims/PhhImsSms.kt
+@@ -58,19 +58,20 @@
+                     // success cb
+                     onSendSmsResultSuccess(token, messageRef)
+                 },
+-                {
+-                    // XXX better error code
++                { cause ->
+                     onSendSmsResultError(
+                         token,
+                         messageRef,
+                         ImsSmsImplBase.SEND_STATUS_ERROR,
+                         SmsManager.RESULT_ERROR_GENERIC_FAILURE,
+-                        RESULT_NO_NETWORK_ERROR
++                        cause
+                     )
+                 }
+             )
+         } catch(t: Throwable) {
+             android.util.Log.e(TAG, "Failed sending sms", t)
++            onSendSmsResultError(token, messageRef, ImsSmsImplBase.SEND_STATUS_ERROR,
++                SmsManager.RESULT_ERROR_GENERIC_FAILURE, RESULT_NO_NETWORK_ERROR)
+         }
+     }
+     override fun acknowledgeSms(token: Int, messageRef: Int, result: Int) {
+@@ -84,6 +85,7 @@
+     override fun acknowledgeSmsReport(token: Int, messageRef: Int, result: Int) {
+         // called when android acks onSmsStatusReportReceived?
+         Rlog.d(TAG, "$slotId acknowledgeSmsReport $token, $messageRef, $result")
++        sipHandler.sendSmsAck(token, messageRef, result != ImsSmsImplBase.STATUS_REPORT_STATUS_OK)
+     }
+     override fun onReady() {
+         // should not do anything before this is called
 diff --git a/app/src/main/java/me/phh/ims/PhhMmTelFeature.kt b/app/src/main/java/me/phh/ims/PhhMmTelFeature.kt
 --- a/app/src/main/java/me/phh/ims/PhhMmTelFeature.kt
 +++ b/app/src/main/java/me/phh/ims/PhhMmTelFeature.kt
-@@ -11,6 +11,7 @@
+@@ -4,6 +4,7 @@
+ import android.os.Bundle
+ import android.os.Message
+ import android.telephony.Rlog
++import android.telephony.TelephonyManager
+ import android.telephony.ims.ImsCallProfile
+ import android.telephony.ims.ImsCallSessionListener
+ import android.telephony.ims.ImsReasonInfo
+@@ -11,7 +12,7 @@
  import android.telephony.ims.feature.ImsFeature
  import android.telephony.ims.stub.ImsCallSessionImplBase
  import android.telephony.ims.stub.ImsMultiEndpointImplBase
+-import android.telephony.ims.stub.ImsRegistrationImplBase.REGISTRATION_TECH_LTE
 +import android.telephony.ims.stub.ImsRegistrationImplBase.REGISTRATION_TECH_IWLAN
- import android.telephony.ims.stub.ImsRegistrationImplBase.REGISTRATION_TECH_LTE
  import android.telephony.ims.stub.ImsSmsImplBase
  import android.telephony.ims.stub.ImsUtImplBase
+ import me.phh.sip.SipHandler
 @@ -30,6 +31,15 @@
  
      val imsSms = PhhImsSms(slotId)
@@ -184,7 +229,15 @@ diff --git a/app/src/main/java/me/phh/ims/PhhMmTelFeature.kt b/app/src/main/java
  
      override fun createCallProfile(callSessionType: Int, callType: Int): ImsCallProfile {
          Rlog.d(TAG, "$slotId createCallProfile $callSessionType $callType")
-@@ -61,6 +71,14 @@
+@@ -40,6 +50,7 @@
+     }
+     override fun createCallSession(profile: ImsCallProfile): ImsCallSessionImplBase {
+         Rlog.d(TAG, "$slotId createCallSession")
++        useAndroidCallAudio()
+         return object: ImsCallSessionImplBase() {
+             private val mCallId = randomBytes(12).toHex()
+             lateinit var mListener: ImsCallSessionListener
+@@ -61,6 +72,14 @@
  
              override fun start(callee: String, profile: ImsCallProfile) {
                  Rlog.d(TAG, "Starting call with $callee profile $profile")
@@ -199,7 +252,7 @@ diff --git a/app/src/main/java/me/phh/ims/PhhMmTelFeature.kt b/app/src/main/java
                  sipHandler.call(callee)
              }
  
-@@ -79,6 +97,9 @@
+@@ -79,6 +98,9 @@
  
              override fun terminate(reason: Int) {
                  Rlog.d(TAG, "Terminating call with reason $reason")
@@ -209,7 +262,7 @@ diff --git a/app/src/main/java/me/phh/ims/PhhMmTelFeature.kt b/app/src/main/java
                  mListener.callSessionTerminated(ImsReasonInfo(ImsReasonInfo.CODE_USER_TERMINATED, 0, "Kikoo"))
              }
          }
-@@ -112,22 +133,48 @@
+@@ -112,22 +134,54 @@
  
      override fun onFeatureReady() {
          Rlog.d(TAG, "$slotId onFeatureReady")
@@ -230,8 +283,13 @@ diff --git a/app/src/main/java/me/phh/ims/PhhMmTelFeature.kt b/app/src/main/java
          // register SIP here and call onRegistered after .. register.
          val imsService = PhhImsService.Companion.instance!!
 -        sipHandler = SipHandler(imsService)
+-        sipHandler.imsFailureCallback = { imsService.getRegistration(slotId).onDeregistered(null) }
 +        sipHandler = SipHandler(imsService, slotId)
-         sipHandler.imsFailureCallback = { imsService.getRegistration(slotId).onDeregistered(null) }
++        sipHandler.imsFailureCallback = {
++            setRegistered(false)
++            imsService.getRegistration(slotId).onDeregistered(
++                ImsReasonInfo(ImsReasonInfo.CODE_LOCAL_NETWORK_NO_SERVICE, 0, "IMS connection closed"))
++        }
          sipHandler.imsReadyCallback = {
 -            imsService.getRegistration(slotId).onRegistered(REGISTRATION_TECH_LTE)
 +            imsService.getRegistration(slotId).onRegistered(REGISTRATION_TECH_IWLAN)
@@ -239,7 +297,8 @@ diff --git a/app/src/main/java/me/phh/ims/PhhMmTelFeature.kt b/app/src/main/java
 +            // completed, so the framework recorded an empty capability set and never asked
 +            // again. Re-announce now that we are actually registered, otherwise MMTEL stays
 +            // at capabilities={} and the framework refuses to route SMS/calls to us.
-+            notifyCapabilities()
++            setRegistered(true)
++            useAndroidCallAudio()
 +            // The alarm armed in onCreate could only guess; now that the registrar has told
 +            // us how long the binding lasts, re-arm against the real value.
 +            imsService.armPeriodicRegisterAlarm()
@@ -259,10 +318,11 @@ diff --git a/app/src/main/java/me/phh/ims/PhhMmTelFeature.kt b/app/src/main/java
 +            callListener?.callSessionInitiated(p)
 +        }
 +        sipHandler.onIncomingCall = { handle: Object, from: String, extras: Map<String, String> ->
++            useAndroidCallAudio()
              val callProfile = ImsCallProfile(ImsCallProfile.SERVICE_TYPE_NORMAL, ImsCallProfile.CALL_TYPE_VOICE,
                  Bundle(),
                  ImsStreamMediaProfile(
-@@ -187,11 +234,21 @@
+@@ -187,11 +241,21 @@
                  override fun reject(reason: Int) {
                      sipHandler.rejectCall()
                      Rlog.d(TAG, "Rejecting call $reason")
@@ -284,7 +344,7 @@ diff --git a/app/src/main/java/me/phh/ims/PhhMmTelFeature.kt b/app/src/main/java
                  }
  
              }, Bundle())
-@@ -213,12 +270,14 @@
+@@ -213,18 +277,14 @@
              }
          }
  
@@ -295,11 +355,34 @@ diff --git a/app/src/main/java/me/phh/ims/PhhMmTelFeature.kt b/app/src/main/java
  
      override fun onFeatureRemoved() {
          Rlog.d(TAG, "$slotId onFeatureRemoved")
+-    }
+-
+-    // ints are @MmTelCapabilities.MmTelCapability and @ImsRegistrationImplBase.ImsRegistrationTech
+-    override fun queryCapabilityConfiguration(capability: Int, radioTech: Int): Boolean {
+-        Rlog.d(TAG, "$slotId queryCapabilityConfiguration $capability $radioTech")
+-        return capability == MmTelCapabilities.CAPABILITY_TYPE_SMS || capability == MmTelCapabilities.CAPABILITY_TYPE_VOICE
 +        initializedSipHandler?.close()
 +        PhhImsService.instance?.mmTelFeatures?.remove(slotId, this)
      }
  
-     // ints are @MmTelCapabilities.MmTelCapability and @ImsRegistrationImplBase.ImsRegistrationTech
+     override fun setUiTtyMode(mode: Int, onCompleteMessage: Message?) {
+@@ -232,7 +292,14 @@
+     }
+ 
+     override fun shouldProcessCall(numbers: Array<out String>): Int {
+-        Rlog.d(TAG, "Should process call? ${numbers.toList()}")
+-        return PROCESS_CALL_IMS
++        if (!isVoiceAvailable()) return PROCESS_CALL_CSFB
++        val tm = PhhImsService.instance?.getSystemService(TelephonyManager::class.java)
++            ?: return PROCESS_CALL_CSFB
++        return try {
++            if (numbers.any { tm.isEmergencyNumber(it) }) PROCESS_CALL_CSFB else PROCESS_CALL_IMS
++        } catch (e: RuntimeException) {
++            Rlog.w(TAG, "Cannot classify outgoing call: $e")
++            PROCESS_CALL_CSFB
++        }
+     }
+ }
 diff --git a/app/src/main/java/me/phh/ims/PhhMmTelFeatureProtected.java b/app/src/main/java/me/phh/ims/PhhMmTelFeatureProtected.java
 --- a/app/src/main/java/me/phh/ims/PhhMmTelFeatureProtected.java
 +++ b/app/src/main/java/me/phh/ims/PhhMmTelFeatureProtected.java
@@ -309,7 +392,51 @@ diff --git a/app/src/main/java/me/phh/ims/PhhMmTelFeatureProtected.java b/app/sr
  package me.phh.ims;
  
  import android.telephony.ims.feature.MmTelFeature;
-@@ -52,8 +52,74 @@
+@@ -15,19 +15,16 @@
+ public class PhhMmTelFeatureProtected extends MmTelFeature {
+ 	private final static String TAG = "Phh MmTelFeatureProtected";
+ 	private int slotId;
+-	private int capabilities;
++	private static final int SUPPORTED_CAPABILITIES =
++		MmTelCapabilities.CAPABILITY_TYPE_VOICE | MmTelCapabilities.CAPABILITY_TYPE_SMS;
++	private volatile int capabilities;
++	private volatile boolean registered;
+ 	public PhhMmTelFeatureProtected(int slotId) {
+ 		this.slotId = slotId;
+-		// Set what we want to support here.
+-		// Android will automatically remove capabilities if
+-		// something is missing, so setting too many should not
+-		// cause errors
+-		this.capabilities =
+-			MmTelCapabilities.CAPABILITY_TYPE_VOICE |
+-			MmTelCapabilities.CAPABILITY_TYPE_SMS;
++		this.capabilities = SUPPORTED_CAPABILITIES;
+ 	}
+ 
+-	public void changeEnabledCapabilities(CapabilityChangeRequest capabilityChangeRequest,
++	public synchronized void changeEnabledCapabilities(CapabilityChangeRequest capabilityChangeRequest,
+ 			ImsFeature.CapabilityCallbackProxy capabilityCallbackProxy) {
+ 		Rlog.d(TAG, slotId + " changeEnabledCapabilities");
+ 
+@@ -36,8 +33,8 @@
+ 		toEnable.forEach((pair) -> {
+ 			int cap = pair.getCapability();
+ 			Rlog.d(TAG, "Adding " + cap + " to " + pair.getRadioTech());
+-			if(pair.getRadioTech() == ImsRegistrationImplBase.REGISTRATION_TECH_LTE) {
+-				this.capabilities |= cap;
++			if(pair.getRadioTech() == ImsRegistrationImplBase.REGISTRATION_TECH_IWLAN) {
++				this.capabilities |= cap & SUPPORTED_CAPABILITIES;
+ 			}
+ 		});
+ 
+@@ -46,14 +43,108 @@
+ 		toDisable.forEach((pair) -> {
+ 			int cap = pair.getCapability();
+ 			Rlog.d(TAG, "Removing " + cap + " to " + pair.getRadioTech());
+-			if(pair.getRadioTech() == ImsRegistrationImplBase.REGISTRATION_TECH_LTE) {
++			if(pair.getRadioTech() == ImsRegistrationImplBase.REGISTRATION_TECH_IWLAN) {
+ 				this.capabilities &= ~cap;
+ 			}
  		});
  		Rlog.d(TAG, "Final capabilities: " + this.capabilities);
  
@@ -319,10 +446,38 @@ diff --git a/app/src/main/java/me/phh/ims/PhhMmTelFeatureProtected.java b/app/sr
 +		notifyCapabilities();
 +	}
 +
++	@Override
++	public boolean queryCapabilityConfiguration(int capability, int radioTech) {
++		return radioTech == ImsRegistrationImplBase.REGISTRATION_TECH_IWLAN
++			&& (capability == MmTelCapabilities.CAPABILITY_TYPE_VOICE
++				|| capability == MmTelCapabilities.CAPABILITY_TYPE_SMS)
++			&& (capabilities & capability) != 0;
++	}
++
++	public synchronized void setRegistered(boolean value) {
++		registered = value;
++		notifyCapabilities();
++	}
++
++	protected boolean isVoiceAvailable() {
++		return registered && (capabilities & MmTelCapabilities.CAPABILITY_TYPE_VOICE) != 0;
++	}
++
++	// The media path runs in this process, not in the Qualcomm baseband.
++	public void useAndroidCallAudio() {
++		try {
++			int handler = MmTelFeature.class.getField("AUDIO_HANDLER_ANDROID").getInt(null);
++			MmTelFeature.class.getMethod("setCallAudioHandler", int.class).invoke(this, handler);
++		} catch (ReflectiveOperationException e) {
++			Rlog.w(TAG, "Could not select Android call audio: " + e);
++		}
++	}
++
 +	// Re-announce the negotiated capabilities. Kotlin cannot build
 +	// MmTelFeature.MmTelCapabilities and reach notifyCapabilitiesStatusChanged, so the
 +	// call lives here and PhhMmTelFeature invokes it once SIP registration succeeds.
-+	public void notifyCapabilities() {
++	public synchronized void notifyCapabilities() {
++		int available = registered ? capabilities : 0;
 +		ensureHiddenApiExempt();
 +		// HyperOS (SDK 37) replaced ImsFeature#notifyCapabilitiesStatusChanged(MmTelCapabilities)
 +		// with notifyCapabilitiesStatusChanged(ImsFeature.Capabilities) + IImsCapabilityCallback.
@@ -334,12 +489,12 @@ diff --git a/app/src/main/java/me/phh/ims/PhhMmTelFeatureProtected.java b/app/sr
 +			Class<?> capsClass = Class.forName("android.telephony.ims.feature.ImsFeature$Capabilities");
 +			// Capabilities(int) is protected; use the public no-arg ctor + addCapabilities(int).
 +			Object caps = capsClass.getConstructor().newInstance();
-+			capsClass.getMethod("addCapabilities", int.class).invoke(caps, this.capabilities);
++			capsClass.getMethod("addCapabilities", int.class).invoke(caps, available);
 +			java.lang.reflect.Method m =
 +				ImsFeature.class.getDeclaredMethod("notifyCapabilitiesStatusChanged", capsClass);
 +			m.setAccessible(true);
 +			m.invoke(this, caps);
-+			Rlog.d(TAG, "notifyCapabilities (HyperOS API) " + this.capabilities);
++			Rlog.d(TAG, "notifyCapabilities (HyperOS API) " + available);
 +			reported = true;
 +		} catch (Throwable t) {
 +			Rlog.w(TAG, "HyperOS notifyCapabilitiesStatusChanged failed: " + t);
@@ -347,9 +502,9 @@ diff --git a/app/src/main/java/me/phh/ims/PhhMmTelFeatureProtected.java b/app/sr
 +		if (!reported) {
 +			try {
 +				MmTelFeature.MmTelCapabilities capabilities = new MmTelFeature.MmTelCapabilities();
-+				capabilities.addCapabilities(this.capabilities);
++				capabilities.addCapabilities(available);
 +				notifyCapabilitiesStatusChanged(capabilities);
-+				Rlog.d(TAG, "notifyCapabilities (legacy API) " + this.capabilities);
++				Rlog.d(TAG, "notifyCapabilities (legacy API) " + available);
 +			} catch (Throwable t) {
 +				Rlog.e(TAG, "notifyCapabilities failed both ways: " + t);
 +			}
@@ -548,11 +703,20 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
  import android.telephony.CellInfoGsm
  import android.telephony.CellInfoLte
  import android.telephony.CellInfoNr
-@@ -35,38 +36,78 @@
+@@ -33,40 +34,87 @@
+     val dest: String,
+     val callId: String,
      val cseq: String,
++    val reference: Byte,
  )
  
 -class SipHandler(val ctxt: Context) {
++private data class PendingSms(
++    val callId: String,
++    val complete: (Int) -> Unit,
++    val timeout: Runnable,
++)
++
 +class SipHandler(val ctxt: Context, val slotId: Int = 0) {
      companion object {
          private const val TAG = "PHH SipHandler"
@@ -643,7 +807,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
      private val subId = activeSubscription.subscriptionId
      private val mcc = telephonyManager.simOperator.substring(0 until 3)
      private var mnc =
-@@ -123,7 +164,65 @@
+@@ -123,7 +171,69 @@
      )
      lateinit var ipsecSettings: SipIpsecSettings
  
@@ -660,8 +824,11 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
 +    // nothing has been set up yet, and safe to call twice: every step is guarded, since
 +    // a throw here would abort the reconnect and leave us with no registration at all.
 +    private fun releaseConnection() {
++        val wasReady = imsReady
 +        registeredExpirySeconds = 0
 +        imsReady = false
++        pendingSms.keys.toList().forEach { finishSms(it, -1) }
++        smsHeadersMap.clear()
 +        cbLock.withLock { responseCallbacks = emptyMap() }
 +        // The two client sockets. plainSocket is normally closed as soon as the 401 has
 +        // been read, and the control socket by the reader coroutine that lost it, but
@@ -701,6 +868,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
 +        // The control socket owns a second transform pair, built inside its own
 +        // enableIpsec(). Those are not reachable from the SipConnection interface, so
 +        // they are released by SipConnectionTcp/Udp.close() -- the socket.close() above.
++        if (wasReady) imsFailureCallback?.invoke()
 +    }
 +
 +    private var network: Network? = null
@@ -710,7 +878,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
  
      lateinit private var plainSocket: SipConnection
      lateinit private var socket: SipConnection
-@@ -136,9 +235,26 @@
+@@ -136,9 +246,26 @@
      private var responseCallbacks: Map<String, ((SipResponse) -> Boolean)> = mapOf()
      private var imsReady = false
      var imsReadyCallback: (() -> Unit)? = null
@@ -737,7 +905,28 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
      var onIncomingCall: ((handle: Object, from: String, extras: Map<String, String>) -> Unit)? =
          null
      var onCancelledCall: ((handle: Object, from: String, extras: Map<String, String>) -> Unit)? =
-@@ -154,7 +270,7 @@
+@@ -146,6 +273,20 @@
+     private val smsLock = ReentrantLock()
+     private var smsToken = 0
+     private val smsHeadersMap = mutableMapOf<Int, smsHeaders>()
++    // Guarded by connectLock, as are the SIP reader and connection teardown.
++    private val pendingSms = mutableMapOf<Int, PendingSms>()
++    private var nextSmsReference = 0
++
++    private fun finishSms(reference: Int, cause: Int) {
++        val pending = pendingSms.remove(reference) ?: return
++        myHandler.removeCallbacks(pending.timeout)
++        cbLock.withLock { responseCallbacks -= pending.callId }
++        try {
++            pending.complete(cause)
++        } catch (e: RuntimeException) {
++            Rlog.w(TAG, "Cannot report SMS result: $e")
++        }
++    }
+ 
+     fun setRequestCallback(method: SipMethod, cb: (SipRequest) -> Int) {
+         cbLock.withLock { requestCallbacks += (method to cb) }
+@@ -154,7 +295,7 @@
          cbLock.withLock { responseCallbacks += (callId to cb) }
      }
  
@@ -746,7 +935,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
          val msg =
              try {
                  reader.parseMessage()
-@@ -166,36 +282,39 @@
+@@ -166,36 +307,39 @@
                  }
                  throw e
              }
@@ -816,7 +1005,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
      }
  
      fun handleResponse(response: SipResponse): Boolean {
-@@ -217,34 +336,64 @@
+@@ -217,34 +361,64 @@
          return true
      }
  
@@ -904,7 +1093,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
          ipsecSettings = SipIpsecSettings(
              clientSpiS = clientSpiS,
              clientSpiC = clientSpiC)
-@@ -281,8 +430,11 @@
+@@ -281,8 +455,11 @@
          plainSocket.close()
          if (plainRegReply !is SipResponse || plainRegReply.statusCode != 401) {
              Rlog.w(TAG, "Didn't get expected response from initial register, aborting")
@@ -918,7 +1107,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
          }
  
          val (wwwAuthenticateType, wwwAuthenticateParams) =
-@@ -339,7 +491,12 @@
+@@ -339,7 +516,12 @@
              val serverSpiS = ipSecManager.allocateSecurityParameterIndex(pcscfAddr, spiS)
  
              val spiC = securityServerParams["spi-c"]!!.toUInt().toInt()
@@ -932,7 +1121,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
  
              ipsecSettings = SipIpsecSettings(
                  clientSpiS = clientSpiS,
-@@ -363,11 +520,15 @@
+@@ -363,11 +545,15 @@
                          }
                      }
  
@@ -952,7 +1141,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
          }
          socket.connect(portS)
          updateCommonHeaders(socket)
-@@ -376,14 +537,18 @@
+@@ -376,14 +562,18 @@
              if (socket is SipConnectionTcp) socket.gReader()
              else if (socket is SipConnectionUdp) serverSocketUdp.gReader()
              else socket.gReader()
@@ -975,7 +1164,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
  
          setResponseCallback(registerHeaders["call-id"]!![0], ::registerCallback)
          setRequestCallback(SipMethod.MESSAGE, ::handleSms)
-@@ -399,32 +564,60 @@
+@@ -399,32 +589,60 @@
          // - connection to server socket
          // start both in threads as we're only called here from network
          // callback from which it's better to return
@@ -1059,7 +1248,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
              }
          }
          CoroutineScope(Dispatchers.IO).launch {
-@@ -432,84 +625,93 @@
+@@ -432,84 +650,92 @@
                  val bufferIn = ByteArray(128 * 1024)
                  val dgramPacketIn = DatagramPacket(bufferIn, bufferIn.size)
                  val writer = ByteArrayOutputStream()
@@ -1135,7 +1324,6 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
 +                            networkProperties = null
 +                            ++connectionGeneration
 +                            releaseConnection()
-+                            imsFailureCallback?.invoke()
 +                            Rlog.d(TAG, "IMS network lost: $lost")
 +                        }
 +                    }
@@ -1220,7 +1408,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
      }
  
      fun updateCommonHeaders(socket: SipConnection) {
-@@ -539,9 +741,13 @@
+@@ -539,9 +765,13 @@
  
      @SuppressLint("MissingPermission")
      fun register(_writer: OutputStream? = null) {
@@ -1237,10 +1425,16 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
          for(cell in cellInfoList) {
              if(cell is CellInfoLte) {
                  val cellIdentity = cell.cellIdentity
-@@ -609,6 +815,15 @@
-         // on failure just abort thread, ims will restart
-         require(response.statusCode == 200)
+@@ -605,9 +835,17 @@
+     }
  
+     fun registerCallback(response: SipResponse): Boolean {
+-        // once we get there all register must be successful
+-        // on failure just abort thread, ims will restart
+-        require(response.statusCode == 200)
++        if (response.statusCode < 200) return false
++        if (response.statusCode != 200) throw IOException("REGISTER rejected: ${response.statusCode}")
++
 +        // We ask for Expires: 600000 but the network decides: Vodafone UK grants 3590s.
 +        // Upstream ignores the granted value and refreshes on a fixed 3000s alarm, so a
 +        // shorter grant silently leaves the registration dead until the next alarm —
@@ -1249,11 +1443,16 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
 +        // the refresh well before it lapses.
 +        registeredExpirySeconds = parseGrantedExpiry(response)
 +        Rlog.d(TAG, "registration granted for ${registeredExpirySeconds}s")
-+
+ 
          val r =  Regex("lr;[^>]*")
          val route =
-             (response.headers.getOrDefault("service-route", emptyList()) +
-@@ -637,6 +852,27 @@
+@@ -634,9 +872,33 @@
+                 "to" to listOf("<$mySip>"),
+             )
+ 
++        // REGISTER establishes the binding; a reg-event SUBSCRIBE is a separate transaction.
++        imsReady = true
++        imsReadyCallback?.invoke()
          subscribe()
          // always keep callback
          return false
@@ -1281,7 +1480,32 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
      }
  
      fun subscribe() {
-@@ -703,7 +939,14 @@
+@@ -667,21 +929,14 @@
+                     P-Access-Network-Info: 3GPP-E-UTRAN-FDD;utran-cell-id-3gpp=20810b8c49752501
+                     """.toSipHeadersMap()
+             )
+-        if (!imsReady) {
+-            setResponseCallback(msg.headers["call-id"]!![0], ::subscribeCallback)
+-        }
++        setResponseCallback(msg.headers["call-id"]!![0], ::subscribeCallback)
+         Rlog.d(TAG, "Sending $msg")
+         synchronized(socket.gWriter()) { socket.gWriter().write(msg.toByteArray()) }
+     }
+ 
+     fun subscribeCallback(response: SipResponse): Boolean {
+-        /*if (response.statusCode != 200) {
+-            imsFailureCallback?.invoke()
+-            return true
+-        }*/
+-        imsReadyCallback?.invoke()
+-        imsReady = true
+-        return true
++        if (response.statusCode >= 300) Rlog.w(TAG, "Reg-event subscription rejected: ${response.statusCode}")
++        return response.statusCode >= 200
+     }
+ 
+     fun waitPrack(v: Int) {
+@@ -703,7 +958,14 @@
      }
  
      fun handleUpdate(request: SipRequest): Int {
@@ -1297,7 +1521,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
          val ipType = if(call.rtpRemoteAddr is Inet6Address) "IP6" else "IP4"
          val allTracks = listOf(call.amrTrack, call.dtmfTrack).sorted()
          val mySdp = """
-@@ -780,10 +1023,11 @@
+@@ -780,10 +1042,11 @@
      }
  
      fun handleCancel(request: SipRequest): Int {
@@ -1311,7 +1535,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
  
          // We're supposed to add an additional answer SIP/2.0 487 Request Terminated
          onCancelledCall?.invoke(Object(), "", emptyMap())
-@@ -811,6 +1055,10 @@
+@@ -811,6 +1074,10 @@
          val call = currentCall!!
          thread {
              var sequenceNumber = 0
@@ -1322,7 +1546,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
  
              val encoder = MediaCodec.createEncoderByType("audio/3gpp")
              val mediaFormat = MediaFormat.createAudioFormat("audio/3gpp", 8000, 1)
-@@ -818,7 +1066,16 @@
+@@ -818,7 +1085,16 @@
              encoder.configure(mediaFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
              encoder.start()
  
@@ -1340,7 +1564,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
                  val timestamp = sequenceNumber * 160
                  Thread.sleep(20)
                  val rtpHeader = listOf(
-@@ -839,12 +1096,19 @@
+@@ -839,12 +1115,19 @@
                  sequenceNumber++
              }
  
@@ -1361,7 +1585,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
  
              audioRecord.startRecording()
  
-@@ -920,10 +1184,20 @@
+@@ -920,10 +1203,20 @@
                      }
                  }
              }
@@ -1386,7 +1610,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
          }
      }
  
-@@ -942,7 +1216,14 @@
+@@ -942,7 +1235,14 @@
                  """<sip:$imsi@$local;transport=$transport>;expires=600000;+sip.instance="$sipInstance";+g.3gpp.icsi-ref="urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel";+g.3gpp.smsip;+g.3gpp.mid-call;+g.3gpp.srvcc-alerting;+g.3gpp.ps2cs-srvcc-orig-pre-alerting"""
  
              Rlog.d(TAG, "Accepting call")
@@ -1402,7 +1626,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
              val myHeaders = call.callHeaders
              val myHeaders3 = myHeaders - "rseq" - "security-verify" + """
                  Session-Expires: 900;refresher=uas
-@@ -990,7 +1271,12 @@
+@@ -990,7 +1290,12 @@
  
      fun rejectCall() {
          thread {
@@ -1416,7 +1640,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
              val headers = call.callHeaders
              val mySeqCounter = reliableSequenceCounter++
              val myHeaders = headers + "RSeq: $mySeqCounter".toSipHeadersMap()
-@@ -1003,15 +1289,36 @@
+@@ -1003,15 +1308,36 @@
              Rlog.d(TAG, "Sending $msg")
              synchronized(socket.gWriter()) { socket.gWriter().write(msg.toByteArray()) }
  
@@ -1456,7 +1680,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
  
          onCancelledCall?.invoke(Object(), "", emptyMap())
      }
-@@ -1042,11 +1349,19 @@
+@@ -1042,11 +1368,19 @@
  
      var respInFlight: SipResponse? = null
      fun call(phoneNumber: String) {
@@ -1477,7 +1701,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
              //rtpSocket.connect(rtpRemoteAddr, rtpRemotePort.toInt())
  
              val amrTrack = 97
-@@ -1083,7 +1398,24 @@
+@@ -1083,7 +1417,24 @@
  a=sendrecv
                         """.trim().toByteArray()
  
@@ -1503,7 +1727,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
              val sipInstance = "<urn:gsma:imei:${imei.substring(0, 8)}-${imei.substring(8, 14)}-0>"
              val local =
                  if(socket.gLocalAddr() is Inet6Address)
-@@ -1158,9 +1490,20 @@
+@@ -1158,9 +1509,20 @@
                      synchronized(socket.gWriter()) { socket.gWriter().write(msg2.toByteArray()) }
                      callStarted.set(true)
                      Rlog.d(TAG, "Invite got SUCCESS")
@@ -1524,7 +1748,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
                          onCancelledCall?.invoke(Object(), "",
                              mapOf(
                                  "statusCode" to resp.statusCode.toString(),
-@@ -1215,33 +1558,77 @@
+@@ -1215,33 +1577,77 @@
  
                  if(isPrecondition && resp.statusCode == 183) {
                      Rlog.d(TAG, "Handling precondition...")
@@ -1617,7 +1841,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
                                  newSdp
                              )
                          Rlog.d(TAG, "Sending $msg2")
-@@ -1317,18 +1704,33 @@
+@@ -1317,18 +1723,33 @@
              decoder.configure(mediaFormat, null, null, 0)
              decoder.start()
  
@@ -1654,7 +1878,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
  
                  if(ft.toInt() != 7) continue
  
-@@ -1369,10 +1771,19 @@
+@@ -1369,10 +1790,19 @@
                      decoder.releaseOutputBuffer(outBufIndex, false)
                  }
              }
@@ -1678,7 +1902,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
          }
      }
  
-@@ -1472,14 +1883,20 @@
+@@ -1472,14 +1902,20 @@
          val (dtmfTrack, dtmfTrackDesc) = lookTrackMatching("telephone-event/8000")!!
  
          val allTracks = listOf(amrTrack, dtmfTrack).sorted()
@@ -1702,7 +1926,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
              rtpSocket.connect(rtpRemoteAddr, rtpRemotePort.toInt())
  
              val local =
-@@ -1494,7 +1911,7 @@
+@@ -1494,7 +1930,7 @@
              val ipType = if(socket.gLocalAddr() is Inet6Address) "IP6" else "IP4"
              val mySdp = ("""
  v=0
@@ -1711,7 +1935,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
  s=phh voice call
  c=IN $ipType ${socket.gLocalAddr().hostAddress}
  b=AS:38
-@@ -1517,7 +1934,7 @@
+@@ -1517,7 +1953,7 @@
  a=des:qos mandatory remote sendrecv
  a=conf:qos remote sendrecv
  a=sendrecv
@@ -1720,7 +1944,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
  
              val myHeaders = commonHeaders + //Require: precondition
                  """
-@@ -1547,7 +1964,7 @@
+@@ -1547,7 +1983,7 @@
  
              if(false) {
                  val fakeRtcpSocket = DatagramSocket(0, localAddr) //useless but annoying ImsMediaManager
@@ -1729,10 +1953,12 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
                      rtpSocket, fakeRtcpSocket,
                      ImsMediaSession.SESSION_TYPE_AUDIO,
                      AudioConfig.Builder()
-@@ -1667,17 +2084,28 @@
+@@ -1666,26 +2102,84 @@
+                         .trimEnd('>')
                  val callId = request.headers["call-id"]!![0]
                  val cseq = request.headers["cseq"]!![0]
-                 smsHeadersMap[token] = smsHeaders(dest, callId, cseq)
+-                smsHeadersMap[token] = smsHeaders(dest, callId, cseq)
++                smsHeadersMap[token] = smsHeaders(dest, callId, cseq, sms.ref)
 +                // The SMS-SC announces its own public service identifier here. Remember it:
 +                // getSmscIdentity() returns null on this vendor framework, and sending
 +                // MESSAGE to the bare realm gets 404, so an uplink SMS needs this PSI.
@@ -1745,22 +1971,34 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
 +                    }
 +                }
                  try {
-                     receivedCb(token, "3gpp", sms.pdu!!)
+-                    receivedCb(token, "3gpp", sms.pdu!!)
++                    val pdu = sms.pdu!!
++                    val tpduOffset = 1 + (pdu[0].toInt() and 0xff)
++                    if ((pdu[tpduOffset].toInt() and 3) == 2) {
++                        onSmsStatusReportReceived?.invoke(token, "3gpp", pdu)
++                            ?: throw IllegalStateException("No SMS status report callback")
++                    } else {
++                        receivedCb(token, "3gpp", pdu)
++                    }
                  } catch(t: Throwable) {
 -                    Rlog.d(TAG, "Failed sending SMS to framework", t);
 +                    Rlog.d(TAG, "Failed sending SMS to framework: ${t}");
++                    sendSmsAck(token, sms.ref.toInt() and 0xff, true)
                  }
              }
              SmsType.RP_ACK_FROM_NETWORK -> {
-                 try {
-                     onSmsStatusReportReceived?.invoke(sms.ref.toInt(), "3gpp", ByteArray(2))
-                 } catch(t: Throwable) {
+-                try {
+-                    onSmsStatusReportReceived?.invoke(sms.ref.toInt(), "3gpp", ByteArray(2))
+-                } catch(t: Throwable) {
 -                    Rlog.d(TAG, "Failed sending SMS ACK to framework", t)
-+                    Rlog.d(TAG, "Failed sending SMS ACK to framework: ${t}")
-                 }
+-                }
++                finishSms(sms.ref.toInt() and 0xff, 0)
              }
              SmsType.RP_ERROR_FROM_NETWORK -> {
-@@ -1686,6 +2114,42 @@
+-                Rlog.d(TAG, "SMS error from network")
++                Rlog.w(TAG, "SMSC rejected SMS: cause=${sms.cause}")
++                finishSms(sms.ref.toInt() and 0xff, if (sms.cause > 0) sms.cause else 111)
+             }
              else -> return 500
          }
          return 200
@@ -1768,16 +2006,16 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
 +
 +    /* Decode a raw TS 24.011 SMSC address field, as returned by
 +     * SmsManager.getSmscAddress() on some vendor framework (MIUI/HyperOS), into a plain
-+     * digit string. Layout: length byte, TON/NPI byte, then the number as nibble-swapped
++     * number. Layout: length byte, TON/NPI byte, then the number as nibble-swapped
 +     * BCD with an 'f' pad on an odd digit count.
 +     *
-+     * "0791447758100650" -> "447785016005"
++     * "0791447758100650" -> "+447785016005"
 +     *
 +     * Returns null when the input does not look like such a field, in which case the
 +     * caller should treat it as an already-dialable number.
 +     */
 +    private fun decodeSmscField(raw: String): String? {
-+        val hex = raw.trim().removePrefix("+")
++        val hex = raw.trim()
 +        if (hex.length < 6 || hex.length % 2 != 0) return null
 +        if (!hex.all { it.isDigit() || it in "abcdefABCDEF" }) return null
 +        val bytes = try {
@@ -1785,7 +2023,7 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
 +        } catch (t: Throwable) { return null }
 +        val len = bytes[0].toInt() and 0xff
 +        // length counts the TON/NPI byte plus the address bytes
-+        if (len < 2 || len > bytes.size - 1) return null
++        if (len < 2 || len != bytes.size - 1) return null
 +        val ton = bytes[1].toInt() and 0xff
 +        // bit 7 is always set for a valid TON/NPI octet
 +        if (ton and 0x80 == 0) return null
@@ -1795,34 +2033,69 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
 +            val b = bytes[i].toInt() and 0xff
 +            val lo = b and 0x0f
 +            val hi = b shr 4
-+            if (lo != 0x0f) digits.append(map[lo])
++            if (lo == 0x0f || (hi == 0x0f && i != len)) return null
++            digits.append(map[lo])
 +            if (hi != 0x0f) digits.append(map[hi])
 +        }
 +        val out = digits.toString()
-+        return if (out.length >= 6) out else null
++        return if (out.isEmpty()) null else if (ton and 0x70 == 0x10) "+$out" else out
++    }
++
++    private fun normalizeSmsc(raw: String?): String? {
++        val value = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
++        return decodeSmscField(value) ?: value.takeIf { it.matches(Regex("\\+?[0-9]{1,20}")) }
      }
  
      fun sendSms(
-@@ -1718,33 +2182,51 @@
-                     smscIdentity!!.host!!
-                 } catch(t: Throwable) {
-                     try {
+@@ -1693,12 +2187,14 @@
+         pdu: ByteArray,
+         ref: Int,
+         successCb: (() -> Unit),
+-        failCb: (() -> Unit)
+-    ) {
+-        val decodableSmsc = try {
+-            PhoneNumberUtils.numberToCalledPartyBCD(smsSmsc, PhoneNumberUtils.BCD_EXTENDED_TYPE_CALLED_PARTY); true
+-        } catch (t:Throwable) { false }
+-
++        failCb: ((Int) -> Unit)
++    ): Unit = connectLock.withLock {
++        check(!closed && imsReady) { "IMS is not registered" }
++        require(pdu.isNotEmpty() && pdu.size <= 255) { "Invalid SMS TPDU length" }
++        val rpRef = (0..255).map { (nextSmsReference + it) and 0xff }
++            .firstOrNull { it !in pendingSms }
++            ?: throw IllegalStateException("All SMS references are in use")
++        nextSmsReference = (rpRef + 1) and 0xff
+         val smsManager =
+             ctxt.getSystemService(SmsManager::class.java).createForSubscriptionId(subId)
+         val smscIdentity = try {
+@@ -1708,43 +2204,26 @@
+             if (i.host == null) null else i
+         } catch (t: Throwable) { null }
+         Rlog.d(TAG, "Got smscIdentity $smscIdentity")
+-        // make ref up?
+-        val smsc =
+-            if (smsSmsc != null && decodableSmsc) smsSmsc
+-            else if (forceSmsc != null) forceSmsc
+-            else {
+-                try {
+-                    Rlog.d(TAG, "Got smsc $smscIdentity // host is ${smscIdentity?.host} // ${smscIdentity?.scheme} // ${smscIdentity?.path}")
+-                    smscIdentity!!.host!!
+-                } catch(t: Throwable) {
+-                    try {
 -                        Rlog.d(TAG, "getSmscIdentity failed", t)
-+                        Rlog.d(TAG, "getSmscIdentity failed: ${t}")
-                         val smscStr = smsManager.smscAddress
-                         val smscMatchRegex = Regex("([0-9]+)")
-                         Rlog.d(TAG, "Got smsc $smscStr, match ${smscMatchRegex.find(smscStr!!)}")
-                         val match = smscMatchRegex.find(smscStr!!)!!
-                         match.groupValues[1]
-                     } catch(t: Throwable) {
+-                        val smscStr = smsManager.smscAddress
+-                        val smscMatchRegex = Regex("([0-9]+)")
+-                        Rlog.d(TAG, "Got smsc $smscStr, match ${smscMatchRegex.find(smscStr!!)}")
+-                        val match = smscMatchRegex.find(smscStr!!)!!
+-                        match.groupValues[1]
+-                    } catch(t: Throwable) {
 -                        Rlog.d(TAG, "smscAddress failed", t)
-+                        Rlog.d(TAG, "smscAddress failed: ${t}")
-                         null
-                     }
-                 }
-             }
- 
-         // smsc
+-                        null
+-                    }
+-                }
+-            }
+-
+-        // smsc
 -        val data = SipSmsEncodeSms(ref.toByte(), if(smsc == null) "" else "+$smsc", pdu)
 -        Rlog.d(TAG, "sending sms ${data.toHex()} to smsc $smsc")
 -        val dest =
@@ -1830,23 +2103,12 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
 -                "sip:$smscIdentity"
 -            else
 -                "sip:+$smsc@$realm"
-+        // MIUI's smsManager.smscAddress does not return a dialable number: it returns the
-+        // raw TS 24.011 SMSC field as a hex string, e.g. "0791447758100650" =
-+        //   07  length of the bytes that follow
-+        //   91  TON/NPI (international)
-+        //   44 77 58 10 06 50  the number, nibble-swapped BCD
-+        // Nibble-swapping that yields +447785016005. Passing the raw string straight to
-+        // numberToCalledPartyBCD double-encodes it, so the IWMSC cannot parse an SMSC
-+        // address and answers RP-ERROR cause=2 ("no route to destination"). Passing null
-+        // (empty SMSC) gets cause=2 as well — this network requires the address.
-+        // Decode it properly instead of hardcoding one operator's number.
-+        val smscSafe = smsc?.let { decodeSmscField(it) ?: it }
-+        // NOTE: pass null, NOT "", to SipSmsEncodeSms — it branches on smsc == null to
-+        // emit an empty SMSC address. An empty string falls through to
-+        // numberToCalledPartyBCD("") which throws, the exception escapes the binder
-+        // call, and the send silently dies (SMS stuck at "sending").
-+        val data = SipSmsEncodeSms(ref.toByte(), if(smscSafe == null) null else "+$smscSafe", pdu)
-+        Rlog.d(TAG, "sending sms ${data.toHex()} to smsc $smscSafe")
++        // Keep the numeric SMSC address separate from its SIP service identity.
++        // Decode the whole field before any digit extraction, preserving odd-digit F padding.
++        val smsc = normalizeSmsc(smsSmsc)
++            ?: forceSmsc?.let { "+$it" }
++            ?: runCatching { normalizeSmsc(smsManager.smscAddress) }.getOrNull()
++        val data = SipSmsEncodeSms(rpRef.toByte(), smsc, pdu)
 +        // SMS over IP goes to the SMS-SC's public service identifier, not to the realm:
 +        // upstream fell back to the bare realm ("sip:ims.mnc015...") and the P-CSCF
 +        // answered 404 Not Found. Prefer what the framework reports, then what we learned
@@ -1865,6 +2127,74 @@ diff --git a/app/src/main/java/me/phh/sip/SipHandler.kt b/app/src/main/java/me/p
                  commonHeaders +
                      """
                      From: <$mySip>
+@@ -1762,34 +2241,49 @@
+                     """.toSipHeadersMap(),
+                 data
+             )
++        val callId = msg.headers["call-id"]!![0]
++        val timeout = Runnable {
++            connectLock.withLock {
++                if (pendingSms[rpRef]?.callId == callId) {
++                    Rlog.w(TAG, "SMS result timed out: ref=$ref")
++                    finishSms(rpRef, -1)
++                }
++            }
++        }
++        pendingSms[rpRef] = PendingSms(callId, { cause ->
++            if (cause == 0) successCb() else failCb(cause)
++        }, timeout)
+         setResponseCallback(
+-            msg.headers["call-id"]!![0],
++            callId,
+             { resp: SipResponse ->
+-                if (resp.statusCode == 200 || resp.statusCode == 202) {
+-                    successCb()
+-                } else {
+-                    failCb()
+-                }
+-                true
++                if (resp.statusCode >= 300) {
++                    Rlog.w(TAG, "SIP MESSAGE rejected: ${resp.statusCode}")
++                    finishSms(rpRef, -1)
++                }
++                // A SIP 2xx only accepts the MESSAGE; RP-ACK confirms SMSC acceptance.
++                resp.statusCode >= 200
+             }
+         )
+-        Rlog.d(TAG, "Sending $msg")
+-        synchronized(socket.gWriter()) { socket.gWriter().write(msg.toByteArray()) }
+-    }
+-
+-    fun sendSmsAck(token: Int, ref: Int, error: Boolean): Unit {
++        myHandler.postDelayed(timeout, 120_000L)
++        try {
++            Rlog.d(TAG, "Sending SMS: ref=$ref rpRef=$rpRef")
++            synchronized(socket.gWriter()) { socket.gWriter().write(msg.toByteArray()) }
++        } catch (e: IOException) {
++            Rlog.w(TAG, "SMS transport failed: $e")
++            finishSms(rpRef, -1)
++        }
++    }
++
++    fun sendSmsAck(token: Int, ref: Int, error: Boolean): Unit = connectLock.withLock {
+         Rlog.d(TAG, "sending sms ack")
+-        val body = SipSmsEncodeAck(ref.toByte())
+         val headers = smsHeadersMap.remove(token)
+         if (headers == null) {
+             // XXX return error?
+             return
+         }
+-        // do not send ack on error
+-        // Should we send an error report?
+-        if (error) {
+-            return
+-        }
++        val body = if (error) {
++            byteArrayOf(SmsType.RP_ERROR_TO_NETWORK.value, headers.reference, 1, 111)
++        } else SipSmsEncodeAck(headers.reference)
+         val msg =
+             SipRequest(
+                 SipMethod.MESSAGE,
 diff --git a/app/src/main/java/me/phh/sip/SipMessage.kt b/app/src/main/java/me/phh/sip/SipMessage.kt
 --- a/app/src/main/java/me/phh/sip/SipMessage.kt
 +++ b/app/src/main/java/me/phh/sip/SipMessage.kt
@@ -1883,14 +2213,64 @@ diff --git a/app/src/main/java/me/phh/sip/SipMessage.kt b/app/src/main/java/me/p
 diff --git a/app/src/main/java/me/phh/sip/Sms.kt b/app/src/main/java/me/phh/sip/Sms.kt
 --- a/app/src/main/java/me/phh/sip/Sms.kt
 +++ b/app/src/main/java/me/phh/sip/Sms.kt
-@@ -100,6 +100,10 @@
+@@ -32,10 +32,12 @@
+     val type: SmsType,
+     val ref: Byte,
+     val pdu: ByteArray?,
++    val cause: Int = -1,
+ )
+ 
+ // catch java.nio.BufferUnderflowException if buffer too small
+ fun ByteArray.SipSmsDecode(): SipSms? {
++    if (size < 2) return null
+     var buf = ByteBuffer.wrap(this).order(ByteOrder.BIG_ENDIAN)
+ 
+     val type = buf.get()
+@@ -44,7 +46,9 @@
+             // ref needs to be used in ACK
+             val ref = buf.get()
+ 
+-            val origAddrLen = buf.get().toInt()
++            if (!buf.hasRemaining()) return null
++            val origAddrLen = buf.get().toInt() and 0xff
++            if (origAddrLen > buf.remaining()) return null
+             val origAddrBuf = ByteArray(origAddrLen)
+             val origAddr =
+                 if (origAddrLen == 0) {
+@@ -60,7 +64,9 @@
+                     )
+                 }
+ 
+-            val destAddrLen = buf.get().toInt()
++            if (!buf.hasRemaining()) return null
++            val destAddrLen = buf.get().toInt() and 0xff
++            if (destAddrLen > buf.remaining()) return null
+             val destAddr =
+                 if (destAddrLen == 0) {
+                     "unknown"
+@@ -77,7 +83,9 @@
+                 }
+ 
+             // signed bytes cast to int can be negative...
++            if (!buf.hasRemaining()) return null
+             val pduLen = buf.get().toUByte().toInt()
++            if (pduLen == 0 || pduLen > buf.remaining()) return null
+             Rlog.d(TAG, "SMS from $destAddr to $origAddr, pduLen $pduLen")
+             val pdu = ByteArray(1 + origAddrLen + pduLen)
+             pdu[0] = origAddrLen.toByte()
+@@ -100,8 +108,14 @@
          }
          SmsType.RP_ERROR_FROM_NETWORK.value -> {
              val ref = buf.get()
-+            // TS 24.011 RP-ERROR: rp-type(1) then cause(1). Surface the cause so we
-+            // can tell "operator barred" (8/9) apart from routing/config issues (34...).
-+            val cause = if (buf.hasRemaining()) buf.get().toInt() else -1
++            // RP-Cause is length-prefixed; the octet after the reference is not the cause.
++            if (!buf.hasRemaining()) return null
++            val causeLen = buf.get().toInt() and 0xff
++            if (causeLen == 0 || causeLen > buf.remaining()) return null
++            val cause = buf.get().toInt() and 0x7f
 +            Rlog.d(TAG, "RP_ERROR from network, ref=$ref cause=$cause")
  
-             return SipSms(SmsType.RP_ERROR_FROM_NETWORK, ref, null)
+-            return SipSms(SmsType.RP_ERROR_FROM_NETWORK, ref, null)
++            return SipSms(SmsType.RP_ERROR_FROM_NETWORK, ref, null, cause)
          }
+         // RP_ERROR_FROM_NETWORK possible
+         else -> {
